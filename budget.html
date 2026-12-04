@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Budget</title>
+<link rel="stylesheet" href="assets/style.css" />
+<style>
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px; }
+  .kpis .card { padding: 12px 16px; }
+  .inc { color: var(--good); }
+  .exp { color: var(--bad); }
+  .add { display: grid; grid-template-columns: auto 1fr 1fr 1fr 2fr auto; gap: 8px; }
+  @media (max-width: 800px) { .add { grid-template-columns: 1fr 1fr; } }
+  .cat { display: grid; grid-template-columns: 120px 1fr auto; gap: 10px; align-items: center; padding: 6px 0; }
+  .cat .bar > i.over { background: var(--bad); }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 7px 6px; border-bottom: 1px solid var(--line); text-align: left; }
+  th { font-size: 0.8rem; color: var(--muted); font-weight: 500; }
+  td.amt { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tablewrap { overflow-x: auto; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="back" href="index.html">← Apps</a>
+  <h1>💰 Budget</h1>
+  <span class="spacer"></span>
+  <button id="prev" aria-label="Previous month">‹</button>
+  <strong id="month" class="num"></strong>
+  <button id="next" aria-label="Next month">›</button>
+  <button class="ghost" onclick="toggleTheme()" aria-label="Toggle theme">🌓</button>
+</header>
+<div class="wrap">
+  <div class="kpis">
+    <div class="card"><div class="muted small">Income</div><div class="stat inc" id="kInc"></div></div>
+    <div class="card"><div class="muted small">Spent</div><div class="stat exp" id="kExp"></div></div>
+    <div class="card"><div class="muted small">Left</div><div class="stat" id="kLeft"></div></div>
+    <div class="card"><div class="muted small">Daily average spend</div><div class="stat" id="kAvg"></div></div>
+  </div>
+  <form class="card add" id="form" style="margin-top:16px">
+    <select id="type" aria-label="Type"><option value="exp">− Expense</option><option value="inc">＋ Income</option></select>
+    <input id="amount" type="number" step="0.01" min="0.01" placeholder="Amount" required aria-label="Amount" />
+    <input id="date" type="date" required aria-label="Date" />
+    <input id="cat" list="cats" placeholder="Category" required aria-label="Category" />
+    <input id="note" placeholder="Note (optional)" aria-label="Note" />
+    <button class="primary">Add</button>
+    <datalist id="cats"></datalist>
+  </form>
+  <div class="grid cols-2" style="margin-top:16px">
+    <div class="card">
+      <div class="row"><h2>Spending by category</h2><button class="right small" id="setBudgets">Set budgets</button></div>
+      <div id="cats-out"></div>
+    </div>
+    <div class="card">
+      <div class="row"><h2>Transactions</h2>
+        <select id="currency" class="right" aria-label="Currency"></select>
+        <button class="small" id="csv">⬇ CSV</button></div>
+      <div class="tablewrap"><table><thead><tr><th>Date</th><th>Category</th><th>Note</th><th style="text-align:right">Amount</th><th></th></tr></thead><tbody id="tx"></tbody></table></div>
+    </div>
+  </div>
+</div>
+<script src="assets/common.js"></script>
+<script>
+let tx = DB.get('budget.tx', []);
+let budgets = DB.get('budget.limits', {});
+let currency = DB.get('budget.currency', 'INR');
+let month = dayKey().slice(0, 7);
+const DEFAULT_CATS = ['Food', 'Groceries', 'Transport', 'Rent', 'Bills', 'Shopping', 'Health', 'Fun', 'Education', 'Salary', 'Other'];
+const save = () => { DB.set('budget.tx', tx); DB.set('budget.limits', budgets); DB.set('budget.currency', currency); };
+const money = (n) => new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 2 }).format(n);
+
+$('#currency').innerHTML = ['INR', 'USD', 'EUR', 'GBP', 'LKR', 'SGD', 'MYR', 'AED', 'JPY', 'KRW', 'AUD', 'CAD']
+  .map((c) => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('');
+$('#currency').onchange = () => { currency = $('#currency').value; save(); render(); };
+$('#date').value = dayKey();
+
+function render() {
+  const [y, m] = month.split('-').map(Number);
+  $('#month').textContent = new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const list = tx.filter((t) => t.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
+  const inc = list.filter((t) => t.type === 'inc').reduce((s, t) => s + t.amount, 0);
+  const exp = list.filter((t) => t.type === 'exp').reduce((s, t) => s + t.amount, 0);
+  const isNow = month === dayKey().slice(0, 7);
+  const daysSoFar = isNow ? new Date().getDate() : new Date(y, m, 0).getDate();
+  $('#kInc').textContent = money(inc);
+  $('#kExp').textContent = money(exp);
+  $('#kLeft').textContent = money(inc - exp);
+  $('#kLeft').className = 'stat ' + (inc - exp < 0 ? 'exp' : '');
+  $('#kAvg').textContent = money(exp / Math.max(1, daysSoFar));
+
+  const cats = [...new Set([...DEFAULT_CATS, ...tx.map((t) => t.cat)])];
+  $('#cats').innerHTML = cats.map((c) => `<option value="${esc(c)}">`).join('');
+
+  const byCat = {};
+  list.filter((t) => t.type === 'exp').forEach((t) => (byCat[t.cat] = (byCat[t.cat] || 0) + t.amount));
+  Object.keys(budgets).forEach((c) => (byCat[c] = byCat[c] || 0));
+  const rows = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+  const max = Math.max(1, ...rows.map(([c, v]) => Math.max(v, budgets[c] || 0)));
+  $('#cats-out').innerHTML = rows.length ? rows.map(([c, v]) => {
+    const lim = budgets[c];
+    const pct = lim ? Math.min(100, (v / lim) * 100) : (v / max) * 100;
+    return `<div class="cat"><span>${esc(c)}</span><div class="bar"><i class="${lim && v > lim ? 'over' : ''}" style="width:${pct}%"></i></div>
+      <span class="num small">${money(v)}${lim ? ` <span class="muted">/ ${money(lim)}</span>` : ''}</span></div>`;
+  }).join('') : '<div class="empty">No spending this month</div>';
+
+  $('#tx').innerHTML = list.length ? list.map((t) => `<tr><td>${prettyDay(t.date)}</td><td>${esc(t.cat)}</td><td class="muted">${esc(t.note)}</td>
+      <td class="amt ${t.type}">${t.type === 'inc' ? '+' : '−'}${money(t.amount)}</td>
+      <td><button class="ghost" data-id="${t.id}" aria-label="Delete">🗑</button></td></tr>`).join('')
+    : '<tr><td colspan="5" class="empty">No transactions this month</td></tr>';
+}
+
+$('#form').onsubmit = (e) => {
+  e.preventDefault();
+  const amount = Math.round(parseFloat($('#amount').value) * 100) / 100;
+  if (!(amount > 0)) return;
+  tx.push({ id: uid(), type: $('#type').value, amount, date: $('#date').value, cat: $('#cat').value.trim(), note: $('#note').value.trim(), created: Date.now() });
+  month = $('#date').value.slice(0, 7);
+  save();
+  $('#amount').value = '';
+  $('#note').value = '';
+  render();
+  $('#amount').focus();
+};
+$('#tx').onclick = (e) => {
+  const b = e.target.closest('button[data-id]');
+  if (!b) return;
+  tx = tx.filter((t) => t.id !== b.dataset.id);
+  save(); render(); toast('Transaction deleted');
+};
+const shift = (n) => { const [y, m] = month.split('-').map(Number); month = dayKey(new Date(y, m - 1 + n, 1)).slice(0, 7); render(); };
+$('#prev').onclick = () => shift(-1);
+$('#next').onclick = () => shift(1);
+$('#setBudgets').onclick = () => {
+  const cur = Object.entries(budgets).map(([c, v]) => `${c}=${v}`).join(', ');
+  const v = prompt('Monthly budget per category, e.g. Food=8000, Transport=2000', cur);
+  if (v === null) return;
+  budgets = {};
+  v.split(',').forEach((p) => { const [c, n] = p.split('='); if (c && c.trim() && +n > 0) budgets[c.trim()] = +n; });
+  save(); render();
+};
+$('#csv').onclick = () => {
+  const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
+  download('budget.csv', 'date,type,category,amount,note\n' + tx.sort((a, b) => a.date.localeCompare(b.date))
+    .map((t) => [t.date, t.type === 'inc' ? 'income' : 'expense', q(t.cat), t.amount, q(t.note)].join(',')).join('\n'), 'text/csv');
+};
+render();
+</script>
+</body>
+</html>

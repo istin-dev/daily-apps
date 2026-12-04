@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Focus Timer</title>
+<link rel="stylesheet" href="assets/style.css" />
+<style>
+  .timer { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px 16px; }
+  .ring { position: relative; width: min(280px, 75vw); aspect-ratio: 1; }
+  .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+  .ring circle { fill: none; stroke-width: 10; }
+  .ring .bg { stroke: var(--panel-2); }
+  .ring .fg { stroke: var(--mode); stroke-linecap: round; transition: stroke-dashoffset 0.4s linear; }
+  .ring .time { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .ring .time b { font-size: 3.2rem; font-variant-numeric: tabular-nums; font-weight: 650; }
+  body { --mode: var(--bad); }
+  body.short { --mode: var(--good); }
+  body.long { --mode: var(--accent); }
+  .controls button { min-width: 100px; justify-content: center; }
+  .week { display: flex; gap: 8px; align-items: flex-end; height: 120px; }
+  .week div { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; font-size: 0.75rem; color: var(--muted); }
+  .week i { width: 100%; max-width: 34px; background: var(--bad); border-radius: 4px 4px 0 0; min-height: 2px; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="back" href="index.html">← Apps</a>
+  <h1>⏱ Focus</h1>
+  <span class="spacer"></span>
+  <button class="ghost" onclick="toggleTheme()" aria-label="Toggle theme">🌓</button>
+</header>
+<div class="wrap grid cols-2">
+  <div class="card timer">
+    <div class="tabs" id="modes">
+      <button data-m="focus" class="on">Focus</button><button data-m="short">Short break</button><button data-m="long">Long break</button>
+    </div>
+    <div class="ring">
+      <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="bg" cx="60" cy="60" r="52" /><circle class="fg" id="arc" cx="60" cy="60" r="52" stroke-dasharray="326.73" stroke-dashoffset="0" /></svg>
+      <div class="time"><b id="clock" role="timer" aria-live="off">25:00</b><span class="muted" id="label">Focus</span></div>
+    </div>
+    <input id="task" placeholder="What are you working on?" style="width:min(320px,100%);text-align:center" aria-label="Current task" />
+    <div class="row controls"><button class="primary" id="start">▶ Start</button><button id="reset">↺ Reset</button><button id="skip">⏭ Skip</button></div>
+    <div class="muted small" id="round"></div>
+  </div>
+  <div>
+    <div class="card">
+      <h2>Today</h2>
+      <div class="row"><div><div class="stat" id="tCount">0</div><div class="muted small">sessions</div></div>
+        <div style="margin-left:24px"><div class="stat" id="tMin">0</div><div class="muted small">focus minutes</div></div></div>
+      <ul class="list small" id="log"></ul>
+    </div>
+    <div class="card">
+      <h2>Last 7 days (minutes)</h2>
+      <div class="week" id="week"></div>
+    </div>
+    <div class="card">
+      <h2>Settings</h2>
+      <div class="row">
+        <label class="field">Focus (min)<input type="number" id="sFocus" min="1" max="180" style="width:90px" /></label>
+        <label class="field">Short (min)<input type="number" id="sShort" min="1" max="60" style="width:90px" /></label>
+        <label class="field">Long (min)<input type="number" id="sLong" min="1" max="90" style="width:90px" /></label>
+        <label class="field">Long every<input type="number" id="sEvery" min="2" max="10" style="width:90px" /></label>
+      </div>
+      <label class="row small" style="margin-top:10px"><input type="checkbox" id="sAuto" /> Auto-start the next timer</label>
+    </div>
+  </div>
+</div>
+<script src="assets/common.js"></script>
+<script>
+const cfg = Object.assign({ focus: 25, short: 5, long: 15, every: 4, auto: false }, DB.get('focus.cfg', {}));
+let log = DB.get('focus.log', []); // {t: timestamp, min, task}
+let mode = 'focus', total = cfg.focus * 60, endAt = 0, left = total, running = false, rounds = 0, tick = null;
+const LABEL = { focus: 'Focus', short: 'Short break', long: 'Long break' };
+
+function beep() {
+  try {
+    const ctx = new AudioContext();
+    [0, 0.25, 0.5].forEach((t, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = [660, 880, 990][i];
+      g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.3, ctx.currentTime + t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.22);
+      o.connect(g).connect(ctx.destination);
+      o.start(ctx.currentTime + t);
+      o.stop(ctx.currentTime + t + 0.25);
+    });
+  } catch (_) {}
+}
+function notify(msg) {
+  if ('Notification' in window && Notification.permission === 'granted') new Notification('Focus', { body: msg });
+}
+
+function setMode(m, autoStart = false) {
+  mode = m;
+  document.body.className = m === 'focus' ? '' : m;
+  $$('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
+  total = left = cfg[m] * 60;
+  running = false;
+  clearInterval(tick);
+  draw();
+  if (autoStart) start();
+}
+function draw() {
+  const s = Math.max(0, Math.ceil(left));
+  const txt = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  $('#clock').textContent = txt;
+  $('#label').textContent = LABEL[mode];
+  $('#arc').style.strokeDashoffset = 326.73 * (1 - left / total);
+  $('#start').textContent = running ? '⏸ Pause' : left < total ? '▶ Resume' : '▶ Start';
+  document.title = running ? `${txt} · ${LABEL[mode]}` : 'Focus Timer';
+  $('#round').textContent = `Session ${(rounds % cfg.every) + 1} of ${cfg.every} before a long break`;
+}
+function start() {
+  if (running) { running = false; left = (endAt - Date.now()) / 1000; clearInterval(tick); draw(); return; }
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+  running = true;
+  endAt = Date.now() + left * 1000;
+  tick = setInterval(() => {
+    left = (endAt - Date.now()) / 1000;
+    if (left <= 0) finish();
+    else draw();
+  }, 250);
+  draw();
+}
+function finish(skipped = false) {
+  clearInterval(tick);
+  running = false;
+  if (mode === 'focus') {
+    const min = Math.round((total - Math.max(0, left)) / 60);
+    if (!skipped || min >= 1) { log.push({ t: Date.now(), min: skipped ? min : cfg.focus, task: $('#task').value.trim() }); DB.set('focus.log', log); }
+    rounds++;
+    if (!skipped) { beep(); notify('Focus session done — take a break!'); }
+    renderStats();
+    setMode(rounds % cfg.every === 0 ? 'long' : 'short', cfg.auto && !skipped);
+  } else {
+    if (!skipped) { beep(); notify('Break over — back to focus.'); }
+    setMode('focus', cfg.auto && !skipped);
+  }
+}
+function renderStats() {
+  const t = dayKey();
+  const todays = log.filter((l) => dayKey(l.t) === t);
+  $('#tCount').textContent = todays.length;
+  $('#tMin').textContent = todays.reduce((s, l) => s + l.min, 0);
+  $('#log').innerHTML = todays.slice().reverse().map((l) => `<li><span class="num muted">${new Date(l.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+    <span style="flex:1">${esc(l.task || 'Focus')}</span><span class="num">${l.min} min</span></li>`).join('') || '<li class="muted">No sessions yet today</li>';
+  const days = Array.from({ length: 7 }, (_, i) => addDays(t, i - 6));
+  const mins = days.map((d) => log.filter((l) => dayKey(l.t) === d).reduce((s, l) => s + l.min, 0));
+  const max = Math.max(25, ...mins);
+  $('#week').innerHTML = days.map((d, i) => `<div><span class="num">${mins[i] || ''}</span><i style="height:${(mins[i] / max) * 80}%"></i>
+    ${parseDay(d).toLocaleDateString(undefined, { weekday: 'short' })}</div>`).join('');
+}
+
+$('#start').onclick = start;
+$('#reset').onclick = () => setMode(mode);
+$('#skip').onclick = () => finish(true);
+$('#modes').onclick = (e) => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); };
+document.addEventListener('keydown', (e) => { if (e.code === 'Space' && !/INPUT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) { e.preventDefault(); start(); } });
+
+const map = { sFocus: 'focus', sShort: 'short', sLong: 'long', sEvery: 'every' };
+for (const [id, k] of Object.entries(map)) {
+  $('#' + id).value = cfg[k];
+  $('#' + id).onchange = (e) => { const v = Math.max(+e.target.min, Math.min(+e.target.max, +e.target.value || cfg[k])); e.target.value = cfg[k] = v; DB.set('focus.cfg', cfg); if (!running) setMode(mode); };
+}
+$('#sAuto').checked = cfg.auto;
+$('#sAuto').onchange = (e) => { cfg.auto = e.target.checked; DB.set('focus.cfg', cfg); };
+setMode('focus');
+renderStats();
+</script>
+</body>
+</html>

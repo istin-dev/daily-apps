@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Notes</title>
+<link rel="stylesheet" href="assets/style.css" />
+<style>
+  .app { display: grid; grid-template-columns: 290px 1fr; height: calc(100vh - 53px); }
+  .side { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .side .search { padding: 10px; border-bottom: 1px solid var(--line); display: flex; gap: 6px; }
+  .side .search input { flex: 1; }
+  #list { overflow: auto; flex: 1; list-style: none; margin: 0; padding: 0; }
+  #list li { padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  #list li.on { background: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
+  #list .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #list .p { color: var(--muted); font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #tags { padding: 8px 10px; display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+  #tags .tag { cursor: pointer; }
+  #tags .tag.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .bar2 { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; align-items: center; }
+  #title { font-size: 1.3rem; font-weight: 650; border: 0; background: transparent; padding: 12px 16px 4px; width: 100%; }
+  #tagsInput { border: 0; background: transparent; padding: 0 16px 8px; width: 100%; color: var(--muted); }
+  #body { flex: 1; border: 0; border-radius: 0; padding: 12px 16px; font: 15px/1.6 ui-monospace, Consolas, monospace; resize: none; background: var(--panel); }
+  #preview { flex: 1; overflow: auto; padding: 12px 20px; background: var(--panel); }
+  #preview pre { background: var(--panel-2); padding: 10px; border-radius: 8px; overflow: auto; }
+  #preview code { background: var(--panel-2); padding: 1px 4px; border-radius: 4px; }
+  #preview blockquote { border-left: 3px solid var(--line); margin: 0; padding-left: 12px; color: var(--muted); }
+  #ai { margin: 0 12px 12px; }
+  @media (max-width: 700px) {
+    .app { grid-template-columns: 1fr; }
+    .app.editing .side { display: none; }
+    .app:not(.editing) .main { display: none; }
+  }
+  @media (min-width: 701px) { #backToList { display: none; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="back" href="index.html">← Apps</a>
+  <h1>📝 Notes</h1>
+  <span class="spacer"></span>
+  <button id="exportAll" title="Download all notes as Markdown">⬇ Export</button>
+  <button class="ghost" onclick="toggleTheme()" aria-label="Toggle theme">🌓</button>
+</header>
+<div class="app" id="app">
+  <aside class="side">
+    <div class="search">
+      <input id="q" type="search" placeholder="Search notes…" aria-label="Search notes" />
+      <button class="primary" id="new" title="New note (Ctrl+Alt+N)">＋</button>
+    </div>
+    <div id="tags"></div>
+    <ul id="list"></ul>
+  </aside>
+  <main class="main">
+    <div class="bar2">
+      <button id="backToList">← Notes</button>
+      <button id="pin">📌 Pin</button>
+      <button id="toggleView">👁 Preview</button>
+      <button id="summarize" class="hidden" title="Summarize with the on-device AI model (no internet/API)">✨ Summarize</button>
+      <span class="muted small" id="saved"></span>
+      <span class="spacer" style="flex:1"></span>
+      <button id="dl">⬇ .md</button>
+      <button id="del" class="danger">🗑 Delete</button>
+    </div>
+    <input id="title" placeholder="Title" aria-label="Note title" />
+    <input id="tagsInput" placeholder="#tags separated by spaces" aria-label="Tags" />
+    <textarea id="body" placeholder="Write… Markdown works: # heading, **bold**, - list, - [ ] todo, `code`"></textarea>
+    <div id="preview" class="hidden"></div>
+    <div id="ai" class="card hidden"></div>
+  </main>
+</div>
+<script src="assets/common.js"></script>
+<script>
+let notes = DB.get('notes', []);
+let cur = null, filterTag = '', preview = false;
+
+function md(src) {
+  const lines = esc(src).split('\n');
+  let out = '', inList = false, inCode = false;
+  const inline = (s) => s
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*])\*([^*]+)\*/g, '$1<i>$2</i>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  for (const l of lines) {
+    if (l.startsWith('```')) { out += inCode ? '</pre>' : '<pre>'; inCode = !inCode; continue; }
+    if (inCode) { out += l + '\n'; continue; }
+    const li = l.match(/^\s*[-*] (\[( |x)\] )?(.*)/);
+    if (li) {
+      if (!inList) { out += '<ul>'; inList = true; }
+      out += '<li>' + (li[1] ? `<input type="checkbox" disabled ${li[2] === 'x' ? 'checked' : ''}> ` : '') + inline(li[3]) + '</li>';
+      continue;
+    }
+    if (inList) { out += '</ul>'; inList = false; }
+    const h = l.match(/^(#{1,3}) (.*)/);
+    if (h) out += `<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`;
+    else if (l.startsWith('&gt; ')) out += '<blockquote>' + inline(l.slice(5)) + '</blockquote>';
+    else if (l.trim()) out += '<p>' + inline(l) + '</p>';
+  }
+  if (inList) out += '</ul>';
+  if (inCode) out += '</pre>';
+  return out;
+}
+
+const save = () => DB.set('notes', notes);
+const tagsOf = (n) => (n.tags || []);
+
+function renderList() {
+  const q = $('#q').value.toLowerCase();
+  const all = [...new Set(notes.flatMap(tagsOf))].sort();
+  $('#tags').innerHTML = all.map((t) => `<span class="tag ${t === filterTag ? 'on' : ''}" data-t="${esc(t)}">#${esc(t)}</span>`).join('');
+  $('#tags').classList.toggle('hidden', !all.length);
+  const shown = notes
+    .filter((n) => (!filterTag || tagsOf(n).includes(filterTag)) && (!q || (n.title + ' ' + n.body).toLowerCase().includes(q)))
+    .sort((a, b) => (b.pinned - a.pinned) || b.updated - a.updated);
+  $('#list').innerHTML = shown.length
+    ? shown.map((n) => `<li data-id="${n.id}" class="${cur && cur.id === n.id ? 'on' : ''}">
+        <div class="t">${n.pinned ? '📌 ' : ''}${esc(n.title || 'Untitled')}</div>
+        <div class="p">${esc(new Date(n.updated).toLocaleDateString())} · ${esc(n.body.slice(0, 80) || 'Empty')}</div></li>`).join('')
+    : `<li class="empty">${notes.length ? 'No matches' : 'No notes yet — press ＋'}</li>`;
+}
+
+function open(n) {
+  cur = n;
+  $('#title').value = n ? n.title : '';
+  $('#body').value = n ? n.body : '';
+  $('#tagsInput').value = n ? tagsOf(n).map((t) => '#' + t).join(' ') : '';
+  $('#pin').textContent = n && n.pinned ? '📌 Unpin' : '📌 Pin';
+  ['#title', '#body', '#tagsInput', '#pin', '#del', '#dl', '#toggleView'].forEach((s) => ($(s).disabled = !n));
+  $('#ai').classList.add('hidden');
+  if (preview) $('#preview').innerHTML = n ? md(n.body) : '';
+  $('#app').classList.toggle('editing', !!n);
+  renderList();
+}
+
+function newNote() {
+  const n = { id: uid(), title: '', body: '', tags: filterTag ? [filterTag] : [], pinned: false, created: Date.now(), updated: Date.now() };
+  notes.push(n);
+  save();
+  open(n);
+  $('#title').focus();
+}
+
+let saveT;
+function edited() {
+  if (!cur) return;
+  cur.title = $('#title').value;
+  cur.body = $('#body').value;
+  cur.tags = [...new Set($('#tagsInput').value.split(/\s+/).map((t) => t.replace(/^#/, '').trim()).filter(Boolean))];
+  cur.updated = Date.now();
+  $('#saved').textContent = 'Saving…';
+  clearTimeout(saveT);
+  saveT = setTimeout(() => { save(); $('#saved').textContent = 'Saved'; renderList(); }, 300);
+}
+
+$('#new').onclick = newNote;
+$('#q').oninput = renderList;
+$('#title').oninput = edited;
+$('#body').oninput = edited;
+$('#tagsInput').oninput = edited;
+$('#backToList').onclick = () => $('#app').classList.remove('editing');
+$('#list').onclick = (e) => { const li = e.target.closest('li[data-id]'); if (li) open(notes.find((n) => n.id === li.dataset.id)); };
+$('#tags').onclick = (e) => { const t = e.target.closest('.tag'); if (!t) return; filterTag = filterTag === t.dataset.t ? '' : t.dataset.t; renderList(); };
+$('#pin').onclick = () => { cur.pinned = !cur.pinned; save(); open(cur); };
+$('#del').onclick = () => {
+  if (!confirm(`Delete "${cur.title || 'Untitled'}"?`)) return;
+  notes = notes.filter((n) => n !== cur);
+  save();
+  open(null);
+  toast('Note deleted');
+};
+$('#dl').onclick = () => download((cur.title || 'note').replace(/[\\/:*?"<>|]/g, '_') + '.md', `# ${cur.title}\n\n${cur.body}`);
+$('#exportAll').onclick = () => download('notes.md', notes.map((n) => `# ${n.title || 'Untitled'}\n${tagsOf(n).map((t) => '#' + t).join(' ')}\n\n${n.body}`).join('\n\n---\n\n'));
+$('#toggleView').onclick = () => {
+  preview = !preview;
+  $('#body').classList.toggle('hidden', preview);
+  $('#preview').classList.toggle('hidden', !preview);
+  $('#toggleView').textContent = preview ? '✏️ Edit' : '👁 Preview';
+  if (preview && cur) $('#preview').innerHTML = md(cur.body);
+};
+document.addEventListener('keydown', (e) => { if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); newNote(); } });
+
+/* On-device AI summary (Chrome/Edge built-in model — runs locally, no API key) */
+(async () => {
+  if (!('Summarizer' in self)) return;
+  try {
+    if ((await Summarizer.availability()) === 'unavailable') return;
+    $('#summarize').classList.remove('hidden');
+  } catch (_) {}
+})();
+$('#summarize').onclick = async () => {
+  if (!cur || !cur.body.trim()) return toast('Write something first');
+  const box = $('#ai');
+  box.classList.remove('hidden');
+  box.textContent = 'Summarizing on this device… (first use downloads the model once)';
+  try {
+    const s = await Summarizer.create({ type: 'key-points', format: 'markdown', length: 'short' });
+    const out = await s.summarize(cur.body);
+    box.innerHTML = '<b>✨ Summary</b>' + md(out) + '<button id="ins">Insert into note</button>';
+    $('#ins').onclick = () => { $('#body').value += '\n\n## Summary\n' + out; edited(); box.classList.add('hidden'); };
+  } catch (e) {
+    box.textContent = 'On-device summary failed: ' + e.message;
+  }
+};
+
+open(notes.sort((a, b) => b.updated - a.updated)[0] || null);
+if (matchMedia('(max-width: 700px)').matches) $('#app').classList.remove('editing');
+</script>
+</body>
+</html>

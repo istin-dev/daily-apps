@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Image Studio</title>
+<link rel="stylesheet" href="assets/style.css" />
+<style>
+  .opts { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .imgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin-top: 16px; }
+  .imgs figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; }
+  .imgs img { width: 100%; height: 150px; object-fit: contain; background: repeating-conic-gradient(var(--panel-2) 0 25%, var(--panel) 0 50%) 0 0 / 16px 16px; }
+  .imgs figcaption { padding: 8px 10px; font-size: 0.82rem; display: flex; flex-direction: column; gap: 4px; }
+  .imgs .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+  .saved { color: var(--good); }
+  .bigger { color: var(--bad); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="back" href="index.html">← Apps</a>
+  <h1>🖼 Image Studio</h1>
+  <span class="spacer"></span>
+  <button class="ghost" onclick="toggleTheme()" aria-label="Toggle theme">🌓</button>
+</header>
+<div class="wrap">
+  <div class="card stack">
+    <div class="drop" id="drop" tabindex="0" role="button">Drop images here or click to choose (JPG, PNG, WebP, GIF, BMP…)</div>
+    <input type="file" id="file" accept="image/*" multiple hidden />
+    <div class="opts">
+      <label class="field">Format<select id="fmt"><option value="image/jpeg">JPG</option><option value="image/webp">WebP (smallest)</option><option value="image/png">PNG (lossless)</option></select></label>
+      <label class="field">Quality <span class="num" id="qOut">80%</span><input type="range" id="q" min="30" max="100" value="80" /></label>
+      <label class="field">Max width (px)<input type="number" id="maxW" placeholder="original" min="16" style="width:110px" /></label>
+      <label class="field">Max height (px)<input type="number" id="maxH" placeholder="original" min="16" style="width:110px" /></label>
+      <label class="field">Rotate<select id="rot"><option value="0">None</option><option value="90">90° right</option><option value="180">180°</option><option value="270">90° left</option></select></label>
+      <label class="row small"><input type="checkbox" id="flip" /> Mirror</label>
+      <label class="row small"><input type="checkbox" id="gray" /> Black &amp; white</label>
+    </div>
+    <div class="row"><button class="primary" id="apply" disabled>Apply to all</button><button id="dlAll" disabled>⬇ Download all</button><button id="clear" disabled>Clear</button>
+      <span class="muted small" id="sum"></span></div>
+  </div>
+  <div class="imgs" id="imgs"></div>
+</div>
+<script src="assets/common.js"></script>
+<script>
+let items = []; // { file, url, w, h, out: Blob, outUrl, ow, oh }
+const opt = DB.get('image.opts', {});
+['fmt', 'q', 'maxW', 'maxH'].forEach((k) => { if (opt[k] != null) $('#' + k).value = opt[k]; });
+const rememberOpts = () => DB.set('image.opts', { fmt: $('#fmt').value, q: $('#q').value, maxW: $('#maxW').value, maxH: $('#maxH').value });
+$('#q').oninput = () => ($('#qOut').textContent = $('#q').value + '%');
+$('#q').oninput();
+
+const loadImg = (url) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('unreadable image')); i.src = url; });
+
+async function addFiles(list) {
+  for (const file of list.filter((f) => f.type.startsWith('image/'))) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await loadImg(url);
+      items.push({ file, url, w: img.naturalWidth, h: img.naturalHeight });
+    } catch (_) { toast(file.name + ' could not be opened'); URL.revokeObjectURL(url); }
+  }
+  render();
+}
+
+async function process(it) {
+  const img = await loadImg(it.url);
+  let w = img.naturalWidth, h = img.naturalHeight;
+  const mw = +$('#maxW').value || Infinity, mh = +$('#maxH').value || Infinity;
+  const s = Math.min(1, mw / w, mh / h);
+  w = Math.max(1, Math.round(w * s)); h = Math.max(1, Math.round(h * s));
+  const rot = +$('#rot').value, swap = rot === 90 || rot === 270;
+  const c = document.createElement('canvas');
+  c.width = swap ? h : w; c.height = swap ? w : h;
+  const ctx = c.getContext('2d');
+  const fmt = $('#fmt').value;
+  if (fmt === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); } // JPG has no transparency
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate((rot * Math.PI) / 180);
+  if ($('#flip').checked) ctx.scale(-1, 1);
+  if ($('#gray').checked) ctx.filter = 'grayscale(1)';
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, -w / 2, -h / 2, w, h);
+  const blob = await new Promise((r) => c.toBlob(r, fmt, +$('#q').value / 100));
+  if (it.outUrl) URL.revokeObjectURL(it.outUrl);
+  Object.assign(it, { out: blob, outUrl: URL.createObjectURL(blob), ow: c.width, oh: c.height });
+}
+
+const ext = (t) => ({ 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/png': 'png' }[t] || 'img');
+const outName = (it) => it.file.name.replace(/\.[^.]+$/, '') + '.' + ext(it.out.type);
+
+function render() {
+  $('#imgs').innerHTML = items.map((it, i) => {
+    const diff = it.out ? Math.round((1 - it.out.size / it.file.size) * 100) : 0;
+    return `<figure><img src="${it.outUrl || it.url}" alt="${esc(it.file.name)}" />
+      <figcaption><span class="nm">${esc(it.file.name)}</span>
+      <span class="muted num">${it.w}×${it.h} · ${fmtBytes(it.file.size)}</span>
+      ${it.out ? `<span class="num">→ ${it.ow}×${it.oh} · ${fmtBytes(it.out.size)} <b class="${diff >= 0 ? 'saved' : 'bigger'}">${diff >= 0 ? '−' + diff : '+' + -diff}%</b></span>` : ''}
+      <span class="row">${it.out ? `<button data-a="dl" data-i="${i}">⬇ Save</button>` : ''}<button class="ghost" data-a="rm" data-i="${i}" aria-label="Remove">✕</button></span>
+      </figcaption></figure>`;
+  }).join('');
+  const done = items.filter((i) => i.out);
+  ['#apply', '#clear'].forEach((s) => ($(s).disabled = !items.length));
+  $('#dlAll').disabled = !done.length;
+  const before = done.reduce((s, i) => s + i.file.size, 0), after = done.reduce((s, i) => s + i.out.size, 0);
+  $('#sum').textContent = done.length ? `${done.length} processed · ${fmtBytes(before)} → ${fmtBytes(after)}` : items.length ? `${items.length} image(s) ready` : '';
+}
+
+$('#apply').onclick = async () => {
+  rememberOpts();
+  $('#apply').disabled = true;
+  $('#sum').textContent = 'Processing…';
+  for (const it of items) { try { await process(it); } catch (e) { toast(it.file.name + ': ' + e.message); } }
+  render();
+};
+$('#dlAll').onclick = async () => {
+  for (const it of items.filter((i) => i.out)) { download(outName(it), it.out); await new Promise((r) => setTimeout(r, 250)); }
+};
+$('#clear').onclick = () => { items.forEach((i) => { URL.revokeObjectURL(i.url); i.outUrl && URL.revokeObjectURL(i.outUrl); }); items = []; render(); };
+$('#imgs').onclick = (e) => {
+  const b = e.target.closest('button[data-a]');
+  if (!b) return;
+  const it = items[+b.dataset.i];
+  if (b.dataset.a === 'dl') download(outName(it), it.out);
+  else { items.splice(+b.dataset.i, 1); render(); }
+};
+dropZone($('#drop'), $('#file'), addFiles);
+document.addEventListener('paste', (e) => addFiles([...e.clipboardData.files]));
+render();
+</script>
+</body>
+</html>

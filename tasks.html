@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Tasks</title>
+<link rel="stylesheet" href="assets/style.css" />
+<style>
+  .add { display: grid; grid-template-columns: 1fr auto auto auto auto auto; gap: 8px; }
+  @media (max-width: 760px) { .add { grid-template-columns: 1fr 1fr; } .add #text { grid-column: 1 / -1; } }
+  .task .txt { flex: 1; min-width: 0; }
+  .task.done .txt { text-decoration: line-through; color: var(--muted); }
+  .task .meta { font-size: 0.8rem; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+  .overdue { color: var(--bad) !important; font-weight: 600; }
+  .p1 { box-shadow: inset 3px 0 0 var(--bad); }
+  .p2 { box-shadow: inset 3px 0 0 var(--warn); }
+  .p3 { box-shadow: inset 3px 0 0 var(--accent); }
+  .task { padding-left: 10px !important; }
+  .group { margin: 14px 0 4px; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="back" href="index.html">← Apps</a>
+  <h1>✅ Tasks</h1>
+  <span class="spacer"></span>
+  <span class="muted small num" id="count"></span>
+  <button class="ghost" onclick="toggleTheme()" aria-label="Toggle theme">🌓</button>
+</header>
+<div class="wrap">
+  <form class="card add" id="form">
+    <input id="text" placeholder="Add a task… (try: Pay rent tomorrow !1 #home every month)" aria-label="Task" required />
+    <input id="due" type="date" aria-label="Due date" />
+    <select id="prio" aria-label="Priority"><option value="4">No priority</option><option value="1">🔴 P1</option><option value="2">🟠 P2</option><option value="3">🔵 P3</option></select>
+    <select id="repeat" aria-label="Repeat"><option value="">No repeat</option><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select>
+    <input id="project" list="projects" placeholder="Project" aria-label="Project" style="width:120px" />
+    <button class="primary">Add</button>
+    <datalist id="projects"></datalist>
+  </form>
+  <div class="card">
+    <div class="row">
+      <div class="tabs" id="views">
+        <button data-v="today" class="on">Today</button>
+        <button data-v="upcoming">Upcoming</button>
+        <button data-v="all">All</button>
+        <button data-v="done">Done</button>
+      </div>
+      <select id="projFilter" class="right" aria-label="Filter by project"></select>
+    </div>
+    <div id="out"></div>
+  </div>
+</div>
+<script src="assets/common.js"></script>
+<script>
+let tasks = DB.get('tasks', []);
+let view = 'today';
+const save = () => DB.set('tasks', tasks);
+const today = () => dayKey();
+
+/* quick-add parsing: today/tomorrow/weekday names, !1-!3, #project, "every day/week/month" */
+function parse(text) {
+  const out = { text, due: '', prio: 0, project: '', repeat: '' };
+  const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+  out.text = out.text.replace(/\s!([1-3])\b/, (_, p) => ((out.prio = +p), ''));
+  out.text = out.text.replace(/\s#([\w-]+)/, (_, p) => ((out.project = p), ''));
+  out.text = out.text.replace(/\severy\s+(day|weekday|week|month)\b/i, (_, r) => ((out.repeat = { day: 'daily', weekday: 'weekdays', week: 'weekly', month: 'monthly' }[r.toLowerCase()]), ''));
+  out.text = out.text.replace(/\s(today|tomorrow|tmrw|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i, (_, d) => {
+    d = d.toLowerCase();
+    if (d === 'today') out.due = today();
+    else if (d === 'tomorrow' || d === 'tmrw') out.due = addDays(today(), 1);
+    else { const diff = (days.indexOf(d) - new Date().getDay() + 7) % 7 || 7; out.due = addDays(today(), diff); }
+    return '';
+  });
+  out.text = out.text.trim();
+  return out;
+}
+
+function nextDue(t) {
+  const base = t.due || today();
+  if (t.repeat === 'daily') return addDays(base, 1);
+  if (t.repeat === 'weekly') return addDays(base, 7);
+  if (t.repeat === 'weekdays') { let d = addDays(base, 1); while ([0, 6].includes(parseDay(d).getDay())) d = addDays(d, 1); return d; }
+  if (t.repeat === 'monthly') {
+    const d = parseDay(base), day = d.getDate();
+    d.setDate(1); d.setMonth(d.getMonth() + 1);
+    d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
+    return dayKey(d);
+  }
+  return '';
+}
+
+$('#form').onsubmit = (e) => {
+  e.preventDefault();
+  const p = parse(' ' + $('#text').value);
+  if (!p.text) return;
+  tasks.push({
+    id: uid(), text: p.text, done: false, created: Date.now(),
+    due: $('#due').value || p.due, prio: +$('#prio').value < 4 ? +$('#prio').value : p.prio || 4,
+    repeat: $('#repeat').value || p.repeat, project: $('#project').value.trim() || p.project
+  });
+  save();
+  $('#text').value = '';
+  $('#due').value = '';
+  $('#prio').value = '4';
+  $('#repeat').value = '';
+  render();
+  $('#text').focus();
+};
+
+function toggle(id) {
+  const t = tasks.find((x) => x.id === id);
+  if (!t.done && t.repeat) {
+    t.due = nextDue(t);
+    t.streak = (t.streak || 0) + 1;
+    toast(`Done! Next: ${prettyDay(t.due)}`);
+  } else {
+    t.done = !t.done;
+    t.doneAt = t.done ? Date.now() : null;
+  }
+  save();
+  render();
+}
+
+function row(t) {
+  const od = !t.done && t.due && t.due < today();
+  return `<li class="task p${t.prio} ${t.done ? 'done' : ''}">
+    <input type="checkbox" ${t.done ? 'checked' : ''} data-act="toggle" data-id="${t.id}" aria-label="Complete ${esc(t.text)}">
+    <div class="txt"><div>${esc(t.text)}</div>
+      <div class="meta">${t.due ? `<span class="${od ? 'overdue' : ''}">📅 ${prettyDay(t.due)}</span>` : ''}
+      ${t.repeat ? `<span>🔁 ${t.repeat}</span>` : ''}${t.project ? `<span class="tag">#${esc(t.project)}</span>` : ''}</div></div>
+    <button class="ghost" data-act="edit" data-id="${t.id}" aria-label="Edit">✏️</button>
+    <button class="ghost" data-act="del" data-id="${t.id}" aria-label="Delete">🗑</button></li>`;
+}
+
+function render() {
+  const pf = $('#projFilter').value;
+  const projects = [...new Set(tasks.map((t) => t.project).filter(Boolean))].sort();
+  $('#projects').innerHTML = projects.map((p) => `<option value="${esc(p)}">`).join('');
+  $('#projFilter').innerHTML = '<option value="">All projects</option>' + projects.map((p) => `<option ${p === pf ? 'selected' : ''}>${esc(p)}</option>`).join('');
+  const sort = (a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.prio - b.prio || a.created - b.created;
+  let list = tasks.filter((t) => !pf || t.project === pf);
+  const open = list.filter((t) => !t.done);
+  $('#count').textContent = `${tasks.filter((t) => !t.done && t.due && t.due <= today()).length} due today`;
+  let html = '';
+  if (view === 'today') {
+    const items = open.filter((t) => t.due && t.due <= today()).sort(sort);
+    html = items.length ? '<ul class="list">' + items.map(row).join('') + '</ul>' : '<div class="empty">🎉 Nothing due today</div>';
+  } else if (view === 'upcoming') {
+    const items = open.filter((t) => t.due && t.due > today()).sort(sort);
+    const groups = {};
+    items.forEach((t) => (groups[t.due] = groups[t.due] || []).push(t));
+    html = Object.keys(groups).map((d) => `<div class="group">${prettyDay(d)}</div><ul class="list">${groups[d].map(row).join('')}</ul>`).join('') || '<div class="empty">No upcoming tasks</div>';
+  } else if (view === 'all') {
+    const items = open.sort(sort);
+    html = items.length ? '<ul class="list">' + items.map(row).join('') + '</ul>' : '<div class="empty">No open tasks</div>';
+  } else {
+    const items = list.filter((t) => t.done).sort((a, b) => b.doneAt - a.doneAt);
+    html = items.length ? `<div class="row" style="margin-top:8px"><button data-act="clear">Clear completed</button></div><ul class="list">${items.map(row).join('')}</ul>` : '<div class="empty">Nothing completed yet</div>';
+  }
+  $('#out').innerHTML = html;
+}
+
+$('#out').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const id = b.dataset.id, t = tasks.find((x) => x.id === id);
+  if (b.dataset.act === 'toggle') toggle(id);
+  else if (b.dataset.act === 'del') { tasks = tasks.filter((x) => x.id !== id); save(); render(); toast('Task deleted'); }
+  else if (b.dataset.act === 'clear') { tasks = tasks.filter((x) => !x.done); save(); render(); }
+  else if (b.dataset.act === 'edit') {
+    const v = prompt('Edit task', t.text);
+    if (v === null) return;
+    const d = prompt('Due date (YYYY-MM-DD, empty for none)', t.due || '');
+    if (v.trim()) t.text = v.trim();
+    if (d !== null && (d === '' || /^\d{4}-\d{2}-\d{2}$/.test(d))) t.due = d;
+    save(); render();
+  }
+});
+$('#views').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  view = b.dataset.v;
+  $$('#views button').forEach((x) => x.classList.toggle('on', x === b));
+  render();
+};
+$('#projFilter').onchange = render;
+render();
+</script>
+</body>
+</html>

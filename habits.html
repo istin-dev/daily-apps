@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Habits</title>
+<link rel="stylesheet" href="assets/style.css" />
+<style>
+  .habit { display: grid; grid-template-columns: minmax(120px, 1fr) auto; gap: 10px 16px; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .habit:last-child { border-bottom: 0; }
+  .days { display: flex; gap: 6px; }
+  .day { width: 38px; height: 44px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 0.7rem; color: var(--muted); cursor: pointer; padding: 0; }
+  .day b { font-size: 0.95rem; color: var(--text); }
+  .day.on { background: var(--hc); border-color: var(--hc); color: #fff; }
+  .day.on b { color: #fff; }
+  .day.today { outline: 2px solid var(--hc); outline-offset: 1px; }
+  .heat { grid-column: 1 / -1; display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 11px); gap: 3px; overflow-x: auto; padding-bottom: 2px; }
+  .heat i { width: 11px; height: 11px; border-radius: 2px; background: var(--panel-2); }
+  .heat i.on { background: var(--hc); }
+  .name { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--hc); flex: none; }
+  @media (max-width: 600px) { .habit { grid-template-columns: 1fr; } .day { width: 34px; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="back" href="index.html">← Apps</a>
+  <h1>🔥 Habits</h1>
+  <span class="spacer"></span>
+  <span class="muted small num" id="todayStat"></span>
+  <button class="ghost" onclick="toggleTheme()" aria-label="Toggle theme">🌓</button>
+</header>
+<div class="wrap">
+  <form class="card row" id="form">
+    <input id="name" placeholder="New habit (e.g. Read 20 minutes)" required style="flex:1" aria-label="Habit name" />
+    <select id="color" aria-label="Color">
+      <option value="#2f9e66">Green</option><option value="#2f6fde">Blue</option><option value="#d6573c">Orange</option>
+      <option value="#8a52d6">Purple</option><option value="#d63f8c">Pink</option><option value="#b08a14">Gold</option>
+    </select>
+    <button class="primary">Add habit</button>
+  </form>
+  <div class="card" id="out"></div>
+</div>
+<script src="assets/common.js"></script>
+<script>
+let habits = DB.get('habits', []);
+const save = () => DB.set('habits', habits);
+
+function streaks(h) {
+  const set = new Set(h.done);
+  let cur = 0, d = dayKey();
+  if (!set.has(d)) d = addDays(d, -1); // today not done yet doesn't break the streak
+  while (set.has(d)) { cur++; d = addDays(d, -1); }
+  let best = 0, run = 0, prev = null;
+  for (const k of [...set].sort()) {
+    run = prev && addDays(prev, 1) === k ? run + 1 : 1;
+    best = Math.max(best, run);
+    prev = k;
+  }
+  const last30 = Array.from({ length: 30 }, (_, i) => addDays(dayKey(), -i)).filter((k) => set.has(k)).length;
+  return { cur, best, rate: Math.round((last30 / 30) * 100) };
+}
+
+function render() {
+  const t = dayKey();
+  const week = Array.from({ length: 7 }, (_, i) => addDays(t, i - 6));
+  // heatmap: 16 weeks ending this week, columns = weeks, rows = Sun..Sat
+  const start = addDays(t, -(7 * 15 + parseDay(t).getDay()));
+  const heatDays = Array.from({ length: 7 * 16 }, (_, i) => addDays(start, i));
+  const doneToday = habits.filter((h) => h.done.includes(t)).length;
+  $('#todayStat').textContent = habits.length ? `${doneToday}/${habits.length} done today` : '';
+  if (!habits.length) { $('#out').innerHTML = '<div class="empty">Add your first habit above. Tap a day to mark it done.</div>'; return; }
+  $('#out').innerHTML = habits.map((h) => {
+    const s = streaks(h), set = new Set(h.done);
+    return `<div class="habit" style="--hc:${h.color}">
+      <div><div class="name"><span class="dot"></span>${esc(h.name)}</div>
+        <div class="muted small">🔥 ${s.cur} day streak · best ${s.best} · ${s.rate}% last 30 days
+          <button class="ghost small" data-act="rename" data-id="${h.id}" aria-label="Rename">✏️</button>
+          <button class="ghost small" data-act="del" data-id="${h.id}" aria-label="Delete">🗑</button></div></div>
+      <div class="days">${week.map((d) => `<button class="day ${set.has(d) ? 'on' : ''} ${d === t ? 'today' : ''}" data-act="tog" data-id="${h.id}" data-d="${d}"
+          aria-pressed="${set.has(d)}" aria-label="${esc(h.name)} ${prettyDay(d)}">${parseDay(d).toLocaleDateString(undefined, { weekday: 'narrow' })}<b>${parseDay(d).getDate()}</b></button>`).join('')}</div>
+      <div class="heat" aria-hidden="true">${heatDays.map((d) => `<i class="${set.has(d) ? 'on' : ''}" title="${d}"></i>`).join('')}</div>
+    </div>`;
+  }).join('');
+}
+
+$('#form').onsubmit = (e) => {
+  e.preventDefault();
+  habits.push({ id: uid(), name: $('#name').value.trim(), color: $('#color').value, done: [], created: Date.now() });
+  save();
+  $('#name').value = '';
+  render();
+};
+$('#out').onclick = (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const h = habits.find((x) => x.id === b.dataset.id);
+  if (b.dataset.act === 'tog') {
+    const d = b.dataset.d;
+    h.done = h.done.includes(d) ? h.done.filter((x) => x !== d) : [...h.done, d];
+  } else if (b.dataset.act === 'del') {
+    if (!confirm(`Delete habit "${h.name}" and its history?`)) return;
+    habits = habits.filter((x) => x !== h);
+  } else if (b.dataset.act === 'rename') {
+    const v = prompt('Rename habit', h.name);
+    if (v && v.trim()) h.name = v.trim();
+  }
+  save();
+  render();
+};
+render();
+setInterval(() => { if ($('#out').dataset.day !== dayKey()) { $('#out').dataset.day = dayKey(); render(); } }, 60000);
+</script>
+</body>
+</html>

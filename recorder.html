@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Recorder</title>
+<link rel="stylesheet" href="assets/style.css" />
+<style>
+  video, audio { width: 100%; border-radius: var(--radius); background: #000; }
+  audio { background: transparent; }
+  .rec { color: var(--bad); font-weight: 700; }
+  .rec::before { content: '●'; margin-right: 6px; animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: 0.2; } }
+  @media (prefers-reduced-motion: reduce) { .rec::before { animation: none; } }
+  .takes li video { width: 160px; }
+  .takes li .grow { flex: 1; min-width: 0; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="back" href="index.html">← Apps</a>
+  <h1>🎥 Recorder</h1>
+  <span class="spacer"></span>
+  <button class="ghost" onclick="toggleTheme()" aria-label="Toggle theme">🌓</button>
+</header>
+<div class="wrap grid cols-2">
+  <div class="card stack">
+    <div class="tabs" id="kinds">
+      <button data-k="screen" class="on">🖥 Screen</button>
+      <button data-k="camera">📷 Camera</button>
+      <button data-k="audio">🎙 Voice only</button>
+    </div>
+    <label class="row small" id="micRow"><input type="checkbox" id="mic" checked /> Record my microphone</label>
+    <label class="row small" id="sysRow"><input type="checkbox" id="sys" checked /> Record computer sound (choose "Share audio" in the picker)</label>
+    <div class="row">
+      <button class="primary" id="start">● Start recording</button>
+      <button id="pause" disabled>⏸ Pause</button>
+      <button id="stop" disabled>■ Stop</button>
+      <span class="num" id="time"></span>
+    </div>
+    <video id="live" muted playsinline class="hidden"></video>
+    <p class="muted small">Recordings stay on this computer. Saved as .webm (plays in Chrome, Edge, VLC; YouTube accepts it).</p>
+  </div>
+  <div class="card">
+    <h2>Recordings</h2>
+    <ul class="list takes" id="takes"><li class="muted">Nothing recorded yet</li></ul>
+  </div>
+</div>
+<script src="assets/common.js"></script>
+<script>
+let kind = 'screen', rec = null, streams = [], chunks = [], t0 = 0, paused = 0, pauseAt = 0, timer = null, ctx = null;
+const takes = [];
+
+function setKind(k) {
+  kind = k;
+  $$('#kinds button').forEach((b) => b.classList.toggle('on', b.dataset.k === k));
+  $('#sysRow').classList.toggle('hidden', k !== 'screen');
+  $('#micRow').classList.toggle('hidden', k === 'audio');
+}
+
+function pickMime(video) {
+  const list = video ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'] : ['audio/webm;codecs=opus', 'audio/webm'];
+  return list.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+}
+
+async function start() {
+  try {
+    let video = null;
+    const audioIn = [];
+    if (kind === 'screen') {
+      const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: $('#sys').checked });
+      streams.push(s);
+      video = s.getVideoTracks()[0];
+      if (s.getAudioTracks().length) audioIn.push(new MediaStream(s.getAudioTracks()));
+      video.addEventListener('ended', stop); // user pressed "Stop sharing"
+    } else if (kind === 'camera') {
+      const s = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false });
+      streams.push(s);
+      video = s.getVideoTracks()[0];
+    }
+    if (kind === 'audio' || $('#mic').checked) {
+      const m = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      streams.push(m);
+      audioIn.push(m);
+    }
+    // mix all audio sources into one track
+    const tracks = [];
+    if (video) tracks.push(video);
+    if (audioIn.length === 1) tracks.push(audioIn[0].getAudioTracks()[0]);
+    else if (audioIn.length > 1) {
+      ctx = new AudioContext();
+      const dest = ctx.createMediaStreamDestination();
+      audioIn.forEach((s) => ctx.createMediaStreamSource(s).connect(dest));
+      tracks.push(dest.stream.getAudioTracks()[0]);
+    }
+    if (!tracks.length) throw new Error('Nothing to record — turn on the microphone or pick a screen');
+    const stream = new MediaStream(tracks);
+    if (video) { $('#live').srcObject = new MediaStream([video]); $('#live').classList.remove('hidden'); $('#live').play().catch(() => {}); }
+    chunks = [];
+    rec = new MediaRecorder(stream, { mimeType: pickMime(!!video), videoBitsPerSecond: 4_000_000 });
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    rec.onstop = saveTake;
+    rec.start(1000);
+    t0 = Date.now(); paused = 0;
+    timer = setInterval(showTime, 500);
+    ui(true);
+  } catch (e) {
+    cleanup();
+    if (e.name !== 'NotAllowedError') toast('Could not start: ' + e.message);
+    else toast('Permission was not given');
+  }
+}
+
+function showTime() {
+  const ms = (rec && rec.state === 'paused' ? pauseAt : Date.now()) - t0 - paused;
+  const s = Math.floor(ms / 1000);
+  $('#time').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  $('#time').className = 'num' + (rec && rec.state === 'recording' ? ' rec' : '');
+}
+function pause() {
+  if (!rec) return;
+  if (rec.state === 'recording') { rec.pause(); pauseAt = Date.now(); $('#pause').textContent = '▶ Resume'; }
+  else if (rec.state === 'paused') { rec.resume(); paused += Date.now() - pauseAt; $('#pause').textContent = '⏸ Pause'; }
+  showTime();
+}
+function stop() {
+  if (rec && rec.state !== 'inactive') rec.stop();
+}
+function cleanup() {
+  streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
+  streams = [];
+  if (ctx) { ctx.close(); ctx = null; }
+  clearInterval(timer);
+  $('#live').srcObject = null;
+  $('#live').classList.add('hidden');
+  ui(false);
+}
+function saveTake() {
+  const type = rec.mimeType.split(';')[0] || 'video/webm';
+  const blob = new Blob(chunks, { type });
+  const secs = Math.round((Date.now() - t0 - paused) / 1000);
+  rec = null;
+  cleanup();
+  const stamp = new Date().toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
+  takes.unshift({ blob, url: URL.createObjectURL(blob), name: `${kind}-${stamp}.webm`, secs, video: type.startsWith('video') });
+  renderTakes();
+  toast('Recording ready — save it before closing this tab');
+}
+function renderTakes() {
+  $('#takes').innerHTML = takes.map((t, i) => `<li>${t.video ? `<video src="${t.url}" controls preload="metadata"></video>` : `<audio src="${t.url}" controls></audio>`}
+    <div class="grow"><div class="small">${esc(t.name)}</div><div class="muted small num">${Math.floor(t.secs / 60)}:${String(t.secs % 60).padStart(2, '0')} · ${fmtBytes(t.blob.size)}</div>
+    <div class="row"><button data-a="dl" data-i="${i}">⬇ Save</button><button class="ghost" data-a="rm" data-i="${i}" aria-label="Delete">🗑</button></div></div></li>`).join('')
+    || '<li class="muted">Nothing recorded yet</li>';
+}
+function ui(on) {
+  $('#start').disabled = on;
+  $('#pause').disabled = !on;
+  $('#stop').disabled = !on;
+  $('#pause').textContent = '⏸ Pause';
+  $$('#kinds button').forEach((b) => (b.disabled = on));
+  if (!on) $('#time').textContent = '';
+}
+
+$('#kinds').onclick = (e) => { const b = e.target.closest('button'); if (b) setKind(b.dataset.k); };
+$('#start').onclick = start;
+$('#pause').onclick = pause;
+$('#stop').onclick = stop;
+$('#takes').onclick = (e) => {
+  const b = e.target.closest('button[data-a]');
+  if (!b) return;
+  const t = takes[+b.dataset.i];
+  if (b.dataset.a === 'dl') download(t.name, t.blob);
+  else { URL.revokeObjectURL(t.url); takes.splice(+b.dataset.i, 1); renderTakes(); }
+};
+window.addEventListener('beforeunload', (e) => { if (takes.length || rec) { e.preventDefault(); e.returnValue = ''; } });
+if (!navigator.mediaDevices || !window.MediaRecorder) { $('#start').disabled = true; toast('This browser cannot record'); }
+setKind('screen');
+</script>
+</body>
+</html>

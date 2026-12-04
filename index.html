@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Daily Apps</title>
+<link rel="stylesheet" href="assets/style.css" />
+<style>
+  .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+  .app { display: flex; gap: 12px; align-items: flex-start; text-decoration: none; color: inherit; transition: border-color 0.15s; }
+  .app:hover { border-color: var(--accent); }
+  .app .ic { font-size: 1.8rem; line-height: 1; }
+  .app h3 { margin: 0 0 2px; }
+  .app p { margin: 0; color: var(--muted); font-size: 0.88rem; }
+  .app .rep { margin-top: 6px; font-size: 0.75rem; }
+  .hero { margin-bottom: 16px; }
+  .hero p { margin: 4px 0 0; color: var(--muted); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <h1>🧰 Daily Apps</h1>
+  <span class="spacer"></span>
+  <button id="backup" title="Download all your app data">⬇ Backup</button>
+  <button id="restore" title="Load a backup file">⬆ Restore</button>
+  <input type="file" id="restoreFile" accept=".json,application/json" hidden />
+  <button class="ghost" onclick="toggleTheme()" aria-label="Toggle theme">🌓</button>
+</header>
+<div class="wrap">
+  <div class="hero">
+    <h2>Free apps that run on your computer</h2>
+    <p>No account, no subscription, no API keys, and no internet needed. Your data stays in this browser. Use ⬇ Backup now and then, or to move to another computer.</p>
+  </div>
+  <div class="apps" id="apps"></div>
+</div>
+<script src="assets/common.js"></script>
+<script>
+const APPS = [
+  ['notes', '📝', 'Notes', 'Markdown notes with tags, search, pins and on-device AI summary.', 'Notion · Evernote'],
+  ['tasks', '✅', 'Tasks', 'To-dos with due dates, priorities, projects and repeating tasks.', 'Todoist · TickTick'],
+  ['habits', '🔥', 'Habits', 'Daily habit check-ins, streaks and a 16-week heatmap.', 'Streaks · Habitify'],
+  ['budget', '💰', 'Budget', 'Income and expenses, category budgets, monthly totals and CSV export.', 'YNAB · Money Manager'],
+  ['focus', '⏱', 'Focus', 'Pomodoro timer with breaks, alerts and daily/weekly stats.', 'Forest · Focus To-Do'],
+  ['pdf', '📄', 'PDF Tools', 'Merge, split, delete or rotate pages, and turn images into a PDF.', 'Adobe Acrobat · Smallpdf'],
+  ['image', '🖼', 'Image Studio', 'Batch resize, compress, convert (JPG/WebP/PNG), rotate and mirror.', 'TinyPNG · Photoshop basics'],
+  ['recorder', '🎥', 'Recorder', 'Record your screen, camera or voice with mic + computer sound.', 'Loom · Camtasia'],
+  ['invoice', '🧾', 'Invoice Maker', 'Professional invoices with tax and discount. Print or save as PDF.', 'FreshBooks · Zoho Invoice'],
+  ['flashcards', '🧠', 'Flashcards', 'Spaced repetition study with CSV import and read-aloud.', 'Anki Pro · Quizlet Plus'],
+  ['translator', '🌐', 'Offline Translator', 'Translate 35+ languages with the AI model built into Chrome/Edge.', 'DeepL Pro · Google API']
+];
+$('#apps').innerHTML = APPS.map(([f, ic, name, desc, rep]) => `<a class="card app" href="${f}.html"><span class="ic" aria-hidden="true">${ic}</span>
+  <div><h3>${name}</h3><p>${desc}</p><div class="rep muted">Instead of: ${rep}</div></div></a>`).join('');
+
+$('#backup').onclick = () => {
+  const data = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k.startsWith('da:')) data[k] = localStorage.getItem(k);
+  }
+  download(`daily-apps-backup-${dayKey()}.json`, JSON.stringify({ app: 'daily-apps', version: 1, data }, null, 1), 'application/json');
+  toast('Backup downloaded');
+};
+$('#restore').onclick = () => $('#restoreFile').click();
+$('#restoreFile').onchange = async () => {
+  const f = $('#restoreFile').files[0];
+  $('#restoreFile').value = '';
+  if (!f) return;
+  try {
+    const j = JSON.parse(await f.text());
+    if (j.app !== 'daily-apps' || !j.data) throw new Error('not a Daily Apps backup');
+    const keys = Object.keys(j.data).filter((k) => k.startsWith('da:'));
+    if (!confirm(`Restore ${keys.length} items? This replaces the current data of those apps.`)) return;
+    keys.forEach((k) => localStorage.setItem(k, j.data[k]));
+    toast('Restored ✓');
+  } catch (e) {
+    toast('Restore failed: ' + e.message);
+  }
+};
+</script>
+</body>
+</html>

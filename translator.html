@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Offline Translator</title>
+<link rel="stylesheet" href="assets/style.css" />
+<style>
+  .panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .panes { grid-template-columns: 1fr; } }
+  .panes textarea, .panes .out { min-height: 220px; font-size: 1.1rem; }
+  .out { white-space: pre-wrap; background: var(--panel-2); border-radius: 8px; padding: 10px; border: 1px solid var(--line); }
+  .lang { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .lang select { flex: 1; min-width: 140px; }
+  #status.ok { color: var(--good); }
+  #status.err { color: var(--bad); }
+  .hist li { flex-direction: column; align-items: flex-start !important; gap: 2px !important; cursor: pointer; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="back" href="index.html">← Apps</a>
+  <h1>🌐 Offline Translator</h1>
+  <span class="spacer"></span>
+  <button class="ghost" onclick="toggleTheme()" aria-label="Toggle theme">🌓</button>
+</header>
+<div class="wrap">
+  <div class="card">
+    <div class="panes">
+      <div>
+        <div class="lang"><select id="from" aria-label="From language"></select><button id="swap" title="Swap languages" aria-label="Swap languages">⇄</button></div>
+        <textarea id="src" placeholder="Type or paste text… (Ctrl+Enter to translate)"></textarea>
+        <div class="row" style="margin-top:8px"><button id="mic" title="Dictate">🎙 Speak</button><button id="sayIn" aria-label="Read source aloud">🔊</button><button id="clear">Clear</button>
+          <span class="muted small right num" id="chars"></span></div>
+      </div>
+      <div>
+        <div class="lang"><select id="to" aria-label="To language"></select></div>
+        <div class="out" id="out" aria-live="polite"></div>
+        <div class="row" style="margin-top:8px"><button class="primary" id="go">Translate</button><button id="sayOut" aria-label="Read translation aloud">🔊</button><button id="copy">📋 Copy</button>
+          <button id="online" class="hidden" title="Uses the free Google Translate website (needs internet)">🌍 Translate online instead</button></div>
+      </div>
+    </div>
+    <p class="small" id="status"></p>
+  </div>
+  <div class="card"><div class="row"><h2>History</h2><button class="right small" id="clearHist">Clear</button></div><ul class="list hist small" id="hist"></ul></div>
+</div>
+<script src="assets/common.js"></script>
+<script>
+const LANGS = { auto: 'Detect language', en: 'English', ta: 'Tamil', hi: 'Hindi', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam', mr: 'Marathi', bn: 'Bengali',
+  ko: 'Korean', ja: 'Japanese', zh: 'Chinese (Simplified)', 'zh-Hant': 'Chinese (Traditional)', es: 'Spanish', fr: 'French', de: 'German', it: 'Italian',
+  pt: 'Portuguese', ru: 'Russian', uk: 'Ukrainian', ar: 'Arabic', iw: 'Hebrew', tr: 'Turkish', vi: 'Vietnamese', th: 'Thai', id: 'Indonesian',
+  nl: 'Dutch', pl: 'Polish', sv: 'Swedish', no: 'Norwegian', da: 'Danish', fi: 'Finnish', el: 'Greek', cs: 'Czech', ro: 'Romanian', hu: 'Hungarian', bg: 'Bulgarian' };
+const prefs = Object.assign({ from: 'auto', to: 'ta' }, DB.get('tr.prefs', {}));
+let hist = DB.get('tr.hist', []);
+const hasAI = 'Translator' in self;
+const cache = {};
+
+$('#from').innerHTML = Object.entries(LANGS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+$('#to').innerHTML = Object.entries(LANGS).filter(([k]) => k !== 'auto').map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+$('#from').value = prefs.from;
+$('#to').value = prefs.to;
+const status = (msg, cls = '') => { $('#status').textContent = msg; $('#status').className = 'small ' + cls; };
+
+if (!hasAI) {
+  status('This browser has no built-in offline translation model. Use Chrome 138+ or a recent Microsoft Edge on a desktop computer. You can still use "Translate online instead" (free, needs internet).', 'err');
+  $('#online').classList.remove('hidden');
+} else status('Uses the translation model built into your browser — runs on this computer, no API key. Each language pair downloads once, then works offline.');
+
+async function detect(text) {
+  if (!('LanguageDetector' in self)) throw new Error('Pick the "From" language (auto-detect is not available in this browser)');
+  const det = cache.det || (cache.det = await LanguageDetector.create());
+  const [top] = await det.detect(text);
+  if (!top || top.detectedLanguage === 'und') throw new Error('Could not detect the language — pick it in "From"');
+  return top.detectedLanguage;
+}
+
+async function getTranslator(from, to) {
+  const key = from + '>' + to;
+  if (cache[key]) return cache[key];
+  const avail = await Translator.availability({ sourceLanguage: from, targetLanguage: to });
+  if (avail === 'unavailable') throw new Error(`${LANGS[from] || from} → ${LANGS[to]} isn't supported by the built-in model yet`);
+  if (avail !== 'available') status(`Downloading ${LANGS[from] || from} → ${LANGS[to]} language pack (one time)…`);
+  cache[key] = await Translator.create({
+    sourceLanguage: from, targetLanguage: to,
+    monitor(m) { m.addEventListener('downloadprogress', (e) => status(`Downloading language pack… ${Math.round(e.loaded * 100)}%`)); }
+  });
+  return cache[key];
+}
+
+async function translate() {
+  const text = $('#src').value.trim();
+  if (!text) return;
+  if (!hasAI) return online();
+  $('#go').disabled = true;
+  try {
+    let from = $('#from').value;
+    if (from === 'auto') { from = await detect(text); status(`Detected: ${LANGS[from] || from}`); }
+    const to = $('#to').value;
+    if (from === to || from.split('-')[0] === to.split('-')[0]) { $('#out').textContent = text; status('Already in ' + LANGS[to]); return; }
+    const tr = await getTranslator(from, to);
+    $('#out').textContent = '';
+    let result = '';
+    if (tr.translateStreaming) { for await (const chunk of tr.translateStreaming(text)) { result += chunk; $('#out').textContent = result; } }
+    else { result = await tr.translate(text); $('#out').textContent = result; }
+    status(`✓ Translated on this device (${LANGS[from] || from} → ${LANGS[to]})`, 'ok');
+    hist = [{ from, to, src: text, out: $('#out').textContent, t: Date.now() }, ...hist.filter((h) => h.src !== text)].slice(0, 30);
+    DB.set('tr.hist', hist);
+    renderHist();
+  } catch (e) {
+    status('❌ ' + e.message, 'err');
+    $('#online').classList.remove('hidden');
+  } finally {
+    $('#go').disabled = false;
+  }
+}
+
+function online() {
+  const sl = $('#from').value === 'auto' ? 'auto' : $('#from').value.replace('zh-Hant', 'zh-TW').replace(/^zh$/, 'zh-CN');
+  const tl = $('#to').value.replace('zh-Hant', 'zh-TW').replace(/^zh$/, 'zh-CN');
+  window.open(`https://translate.google.com/?sl=${sl}&tl=${tl}&text=${encodeURIComponent($('#src').value)}&op=translate`, '_blank', 'noopener');
+}
+
+function speak(text, lang) {
+  if (!text || !('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  const code = lang === 'iw' ? 'he' : lang === 'zh-Hant' ? 'zh-TW' : lang;
+  const v = speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith(code.toLowerCase()));
+  if (v.length) u.voice = v.find((x) => /natural|online/i.test(x.name) && x.localService) || v.find((x) => x.localService) || v[0];
+  else toast(`No ${LANGS[lang] || lang} voice installed — Edge has many free ones`);
+  u.lang = code;
+  speechSynthesis.speak(u);
+}
+
+function renderHist() {
+  $('#hist').innerHTML = hist.map((h, i) => `<li data-i="${i}"><span class="muted">${LANGS[h.from] || h.from} → ${LANGS[h.to]}</span><span>${esc(h.src.slice(0, 120))}</span><b>${esc(h.out.slice(0, 120))}</b></li>`).join('') || '<li class="muted">Nothing yet</li>';
+}
+
+const savePrefs = () => DB.set('tr.prefs', { from: $('#from').value, to: $('#to').value });
+$('#from').onchange = savePrefs;
+$('#to').onchange = () => { savePrefs(); if ($('#src').value.trim()) translate(); };
+$('#go').onclick = translate;
+$('#online').onclick = online;
+$('#src').oninput = () => ($('#chars').textContent = $('#src').value.length ? $('#src').value.length + ' chars' : '');
+$('#src').onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) translate(); };
+$('#swap').onclick = () => {
+  if ($('#from').value === 'auto') return toast('Pick a "From" language to swap');
+  const f = $('#from').value;
+  $('#from').value = $('#to').value;
+  $('#to').value = f;
+  if ($('#out').textContent) { $('#src').value = $('#out').textContent; $('#out').textContent = ''; }
+  savePrefs();
+};
+$('#clear').onclick = () => { $('#src').value = ''; $('#out').textContent = ''; $('#chars').textContent = ''; };
+$('#copy').onclick = () => navigator.clipboard.writeText($('#out').textContent).then(() => toast('Copied'));
+$('#sayIn').onclick = () => speak($('#src').value, $('#from').value === 'auto' ? 'en' : $('#from').value);
+$('#sayOut').onclick = () => speak($('#out').textContent, $('#to').value);
+$('#clearHist').onclick = () => { hist = []; DB.set('tr.hist', hist); renderHist(); };
+$('#hist').onclick = (e) => {
+  const li = e.target.closest('li[data-i]');
+  if (!li) return;
+  const h = hist[+li.dataset.i];
+  $('#from').value = h.from in LANGS ? h.from : 'auto';
+  $('#to').value = h.to;
+  $('#src').value = h.src;
+  $('#out').textContent = h.out;
+};
+
+/* dictation (uses on-device recognition when the browser supports it) */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!SR) $('#mic').classList.add('hidden');
+$('#mic').onclick = () => {
+  const r = new SR();
+  const code = $('#from').value === 'auto' ? navigator.language : $('#from').value;
+  r.lang = code === 'iw' ? 'he' : code;
+  r.interimResults = true;
+  if ('processLocally' in r) r.processLocally = true;
+  const before = $('#src').value;
+  r.onresult = (e) => { $('#src').value = (before ? before + ' ' : '') + [...e.results].map((x) => x[0].transcript).join(''); $('#src').oninput(); };
+  r.onerror = (e) => toast('Dictation: ' + e.error);
+  r.onend = () => { $('#mic').textContent = '🎙 Speak'; if ($('#src').value.trim()) translate(); };
+  r.start();
+  $('#mic').textContent = '● Listening…';
+};
+if (window.speechSynthesis) speechSynthesis.getVoices(); // starts loading the voice list
+renderHist();
+</script>
+</body>
+</html>

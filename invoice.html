@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Invoice Maker</title>
+<link rel="stylesheet" href="assets/style.css" />
+<style>
+  .layout { display: grid; grid-template-columns: minmax(300px, 420px) 1fr; gap: 16px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  .form textarea { min-height: 70px; }
+  .items .it { display: grid; grid-template-columns: 1fr 60px 90px auto; gap: 6px; margin-bottom: 6px; }
+  /* the paper preview always looks like paper */
+  .paper { background: #fff; color: #1b1f24; padding: 36px; border-radius: 6px; box-shadow: 0 2px 16px rgba(0,0,0,.12); font-size: 14px; }
+  .paper h2 { font-size: 26px; letter-spacing: 0.04em; color: #2f6fde; margin: 0; }
+  .paper .hd { display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+  .paper .muted { color: #5f6b7a; }
+  .paper table { width: 100%; border-collapse: collapse; margin: 24px 0 12px; }
+  .paper th { text-align: left; font-size: 12px; color: #5f6b7a; border-bottom: 2px solid #1b1f24; padding: 6px 4px; }
+  .paper td { padding: 8px 4px; border-bottom: 1px solid #e2e6eb; vertical-align: top; }
+  .paper .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .paper .totals { margin-left: auto; width: min(280px, 100%); }
+  .paper .totals div { display: flex; justify-content: space-between; padding: 4px 0; }
+  .paper .grand { border-top: 2px solid #1b1f24; font-weight: 700; font-size: 16px; margin-top: 4px; padding-top: 8px !important; }
+  .paper pre { font: inherit; white-space: pre-wrap; margin: 0; }
+  @media print {
+    body { background: #fff; }
+    .topbar, .form, .no-print { display: none !important; }
+    .wrap, .layout { display: block; padding: 0; max-width: none; }
+    .paper { box-shadow: none; padding: 0; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <a class="back" href="index.html">← Apps</a>
+  <h1>🧾 Invoice Maker</h1>
+  <span class="spacer"></span>
+  <select id="saved" aria-label="Saved invoices" style="max-width:200px"></select>
+  <button id="newInv">＋ New</button>
+  <button class="primary" id="print">🖨 Print / Save PDF</button>
+  <button class="ghost" onclick="toggleTheme()" aria-label="Toggle theme">🌓</button>
+</header>
+<div class="wrap layout">
+  <form class="card form stack" id="form" onsubmit="return false">
+    <div class="row"><label class="field" style="flex:1">Invoice #<input id="number" /></label>
+      <label class="field">Currency<select id="currency"></select></label></div>
+    <div class="row"><label class="field" style="flex:1">Date<input type="date" id="date" /></label>
+      <label class="field" style="flex:1">Due<input type="date" id="due" /></label></div>
+    <label class="field">From (you / your business)<textarea id="from" placeholder="Your name&#10;Address&#10;Email / phone / GSTIN"></textarea></label>
+    <label class="field">Bill to<textarea id="to" placeholder="Client name&#10;Address"></textarea></label>
+    <div class="items"><div class="muted small">Items (description · qty · price)</div><div id="items"></div><button type="button" id="addItem">＋ Add item</button></div>
+    <div class="row"><label class="field">Tax %<input type="number" id="tax" min="0" step="0.01" style="width:90px" /></label>
+      <label class="field">Discount<input type="number" id="discount" min="0" step="0.01" style="width:110px" /></label>
+      <label class="field">Paid<input type="number" id="paid" min="0" step="0.01" style="width:110px" /></label></div>
+    <label class="field">Notes / payment details<textarea id="notes" placeholder="Bank / UPI details, thank-you note…"></textarea></label>
+    <div class="row"><button type="button" class="danger" id="delInv">🗑 Delete this invoice</button></div>
+  </form>
+  <div><div class="paper" id="paper"></div></div>
+</div>
+<script src="assets/common.js"></script>
+<script>
+let invoices = DB.get('invoices', []);
+let profile = DB.get('invoice.profile', { from: '', currency: 'INR', tax: 0, notes: '' });
+let cur;
+const CURS = ['INR', 'USD', 'EUR', 'GBP', 'LKR', 'SGD', 'MYR', 'AED', 'AUD', 'CAD', 'JPY'];
+$('#currency').innerHTML = CURS.map((c) => `<option>${c}</option>`).join('');
+const save = () => { DB.set('invoices', invoices); DB.set('invoice.profile', profile); };
+
+function nextNumber() {
+  const nums = invoices.map((i) => +(String(i.number).match(/(\d+)$/) || [])[1] || 0);
+  return 'INV-' + String(Math.max(0, ...nums) + 1).padStart(4, '0');
+}
+function newInvoice() {
+  cur = { id: uid(), number: nextNumber(), date: dayKey(), due: addDays(dayKey(), 14), from: profile.from, to: '', currency: profile.currency,
+    items: [{ d: '', q: 1, p: 0 }], tax: profile.tax, discount: 0, paid: 0, notes: profile.notes };
+  invoices.push(cur);
+  save();
+  load();
+}
+function load() {
+  ['number', 'date', 'due', 'from', 'to', 'currency', 'tax', 'discount', 'paid', 'notes'].forEach((k) => ($('#' + k).value = cur[k] ?? ''));
+  renderItems();
+  renderAll();
+}
+function renderItems() {
+  $('#items').innerHTML = cur.items.map((it, i) => `<div class="it">
+    <input data-i="${i}" data-k="d" value="${esc(it.d)}" placeholder="Description" aria-label="Item ${i + 1} description" />
+    <input data-i="${i}" data-k="q" type="number" min="0" step="any" value="${it.q}" aria-label="Quantity" />
+    <input data-i="${i}" data-k="p" type="number" min="0" step="0.01" value="${it.p}" aria-label="Price" />
+    <button type="button" class="ghost" data-rm="${i}" aria-label="Remove item">✕</button></div>`).join('');
+}
+function totals() {
+  const sub = cur.items.reduce((s, it) => s + (+it.q || 0) * (+it.p || 0), 0);
+  const disc = Math.min(+cur.discount || 0, sub);
+  const tax = ((sub - disc) * (+cur.tax || 0)) / 100;
+  const total = sub - disc + tax;
+  return { sub, disc, tax, total, due: total - (+cur.paid || 0) };
+}
+function renderAll() {
+  const m = (n) => new Intl.NumberFormat(undefined, { style: 'currency', currency: cur.currency }).format(n || 0);
+  const t = totals();
+  const d = (k) => (k ? parseDay(k).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+  $('#paper').innerHTML = `<div class="hd"><div><h2>INVOICE</h2><div class="muted"># ${esc(cur.number)}</div></div>
+      <div style="text-align:right"><div><span class="muted">Date:</span> ${d(cur.date)}</div><div><span class="muted">Due:</span> ${d(cur.due)}</div></div></div>
+    <div class="hd" style="margin-top:24px"><div><div class="muted">From</div><pre>${esc(cur.from) || '—'}</pre></div>
+      <div><div class="muted">Bill to</div><pre>${esc(cur.to) || '—'}</pre></div></div>
+    <table><thead><tr><th>Description</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr></thead><tbody>
+      ${cur.items.filter((it) => it.d || +it.p).map((it) => `<tr><td>${esc(it.d)}</td><td class="r">${+it.q || 0}</td><td class="r">${m(+it.p)}</td><td class="r">${m((+it.q || 0) * (+it.p || 0))}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Add items on the left</td></tr>'}
+    </tbody></table>
+    <div class="totals"><div><span>Subtotal</span><span class="r">${m(t.sub)}</span></div>
+      ${t.disc ? `<div><span>Discount</span><span class="r">−${m(t.disc)}</span></div>` : ''}
+      ${+cur.tax ? `<div><span>Tax (${+cur.tax}%)</span><span class="r">${m(t.tax)}</span></div>` : ''}
+      <div class="grand"><span>Total</span><span class="r">${m(t.total)}</span></div>
+      ${+cur.paid ? `<div><span>Paid</span><span class="r">−${m(+cur.paid)}</span></div><div class="grand"><span>Balance due</span><span class="r">${m(t.due)}</span></div>` : ''}</div>
+    ${cur.notes ? `<div style="margin-top:28px"><div class="muted">Notes</div><pre>${esc(cur.notes)}</pre></div>` : ''}`;
+  $('#saved').innerHTML = invoices.slice().reverse().map((i) => `<option value="${i.id}" ${i === cur ? 'selected' : ''}>${esc(i.number)} · ${esc((i.to || 'No client').split('\n')[0]).slice(0, 24)}</option>`).join('');
+}
+
+$('#form').addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.dataset.k) cur.items[+el.dataset.i][el.dataset.k] = el.dataset.k === 'd' ? el.value : el.value;
+  else if (el.id) {
+    cur[el.id] = el.value;
+    if (el.id === 'from' || el.id === 'currency' || el.id === 'tax' || el.id === 'notes') profile[el.id] = el.value; // remember for next invoice
+  }
+  save();
+  renderAll();
+});
+$('#form').addEventListener('change', (e) => { if (e.target.id === 'currency') { cur.currency = profile.currency = e.target.value; save(); renderAll(); } });
+$('#addItem').onclick = () => { cur.items.push({ d: '', q: 1, p: 0 }); save(); renderItems(); renderAll(); $$('#items input[data-k="d"]').pop().focus(); };
+$('#items').onclick = (e) => { const b = e.target.closest('[data-rm]'); if (!b) return; cur.items.splice(+b.dataset.rm, 1); if (!cur.items.length) cur.items.push({ d: '', q: 1, p: 0 }); save(); renderItems(); renderAll(); };
+$('#saved').onchange = () => { cur = invoices.find((i) => i.id === $('#saved').value); load(); };
+$('#newInv').onclick = newInvoice;
+$('#delInv').onclick = () => {
+  if (!confirm(`Delete invoice ${cur.number}?`)) return;
+  invoices = invoices.filter((i) => i !== cur);
+  save();
+  if (invoices.length) { cur = invoices[invoices.length - 1]; load(); } else newInvoice();
+};
+$('#print').onclick = () => { document.title = cur.number; window.print(); document.title = 'Invoice Maker'; };
+
+if (invoices.length) { cur = invoices[invoices.length - 1]; load(); } else newInvoice();
+</script>
+</body>
+</html>
